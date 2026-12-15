@@ -2,7 +2,7 @@ const { TezosToolkit } = require("@taquito/taquito");
 const { bytes2Char } = require("@taquito/utils");
 const axios = require("axios");
 const { default: BigNumber } = require("bignumber.js");
-const { rpcNodes, tzktApi, assertNetwork } = require("./services");
+const { getRpcUrl, tzktApi, assertNetwork } = require("./services");
 
 const getInputFromSigPayload = (payloadBytes) => {
   const parsedPayloadBytesString = bytes2Char(payloadBytes);
@@ -38,7 +38,7 @@ const getUserTotalVotingWeightAtBlock = async (
   level,
   userAddress
 ) => {
-  const tezos = new TezosToolkit(rpcNodes[assertNetwork(network)]);
+  const tezos = new TezosToolkit(await getRpcUrl(assertNetwork(network)));
   const token = await tezos.wallet.at(address);
 
   let userVotingPower = new BigNumber(0);
@@ -78,7 +78,7 @@ const getUserBalanceAtLevel = async (
 };
 
 const getUserXTZBalanceAtLevelViaRpc = async (network, level, userAddress) => {
-  const rpcUrl = rpcNodes[network];
+  const rpcUrl = await getRpcUrl(assertNetwork(network));
   const url = `${rpcUrl}/chains/main/blocks/${level}/context/contracts/${userAddress}/full_balance`;
 
   try {
@@ -208,7 +208,7 @@ const getUserTotalVotingPowerAtReferenceBlock = async (
 };
 
 const isTokenDelegationSupported = async (network, address) => {
-  const tezos = new TezosToolkit(rpcNodes[assertNetwork(network)]);
+  const tezos = new TezosToolkit(await getRpcUrl(assertNetwork(network)));
   const token = await tezos.wallet.at(address);
 
   const contractViews = Object.keys(token.contractViews);

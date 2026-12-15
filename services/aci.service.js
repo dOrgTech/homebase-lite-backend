@@ -1,15 +1,7 @@
 const TezosToolkit = require('@taquito/taquito').TezosToolkit;
 const { Schema } = require('@taquito/michelson-encoder');
 
-const networkNameMap = {
-    mainnet: "mainnet",
-    shadownet: "shadownet",
-};
-
-const rpcNodes = {
-    mainnet: process.env.RPC_URL_MAINNET || "https://tcinfra.net/rpc/tezos/mainnet",
-    shadownet: process.env.RPC_URL_SHADOWNET || "https://rpc.shadownet.teztnets.com",
-};
+const { rpcNodes, getRpcUrl } = require('./index');
 
 function getFieldName(id) {
     return `input-${id.toString()}`;
@@ -368,7 +360,7 @@ async function parseContractScript(c, initTokenTable = {}) {
 async function getContractEndpoints(network, contractAddress) {
     try {
         const tezosNetwork = rpcNodes[network] ? network : 'mainnet'
-        const tezos = new TezosToolkit(rpcNodes[tezosNetwork]);
+        const tezos = new TezosToolkit(await getRpcUrl(tezosNetwork));
         const contract = await tezos.contract.at(contractAddress);
         const endpoints = await parseContractScript(contract);
         console.log('Endpoints:', endpoints)
