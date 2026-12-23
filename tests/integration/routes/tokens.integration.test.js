@@ -1,5 +1,6 @@
 jest.mock('../../../utils-eth', () => ({
   ...jest.requireActual('../../../utils-eth'),
+  getEthTokenHoldersCount: jest.fn(),
   getEthTokenMetadata: jest.fn(),
   getEthUserBalanceAtLevel: jest.fn()
 }));
@@ -49,7 +50,7 @@ describe('Token Routes Integration', () => {
     });
 
     it('should return token with holder count for Etherlink', async () => {
-      utilsEth.getEthTokenMetadata.mockResolvedValue({ symbol: 'ETT', holders: '100' });
+      utilsEth.getEthTokenHoldersCount.mockResolvedValue(100);
       const dao = await DaoModel.create(createTestEtherlinkDAO({ tokenAddress: ETH_TOKEN }));
       await TokenModel.create(createTestToken(dao._id, { tokenAddress: ETH_TOKEN, tokenType: 'ERC20' }));
 
@@ -58,8 +59,21 @@ describe('Token Routes Integration', () => {
         .expect(200);
 
       expect(response.body.tokenType).toBe('ERC20');
-      expect(response.body.holders).toBe('100');
-      expect(utilsEth.getEthTokenMetadata).toHaveBeenCalledWith('etherlink_shadownet', ETH_TOKEN);
+      expect(response.body.holders).toBe(100);
+      expect(utilsEth.getEthTokenHoldersCount).toHaveBeenCalledWith('etherlink_shadownet', ETH_TOKEN);
+    });
+
+    it('should return the Etherlink token when the holder count is not available', async () => {
+      utilsEth.getEthTokenHoldersCount.mockRejectedValue(new Error('The explorer answered 403'));
+      const dao = await DaoModel.create(createTestEtherlinkDAO({ tokenAddress: ETH_TOKEN }));
+      await TokenModel.create(createTestToken(dao._id, { tokenAddress: ETH_TOKEN, tokenType: 'ERC20' }));
+
+      const response = await request(app)
+        .get(`/token/${dao._id}`)
+        .expect(200);
+
+      expect(response.body.tokenAddress).toBe(ETH_TOKEN);
+      expect(response.body).not.toHaveProperty('holders');
     });
 
     it('should return 400 for non-existent token', async () => {

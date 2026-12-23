@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 const TokenModel = require("../../db/models/Token.model");
 const DAOModel = require("../../db/models/Dao.model");
 const { getUserTotalVotingPowerAtReferenceBlock } = require("../../utils");
-const { getEthTokenMetadata, getEthUserBalanceAtLevel } = require("../../utils-eth");
+const { getEthTokenHoldersCount, getEthTokenMetadata, getEthUserBalanceAtLevel } = require("../../utils-eth");
 const addToken = async (req, response) => {
   const { daoID, tokenID, symbol, tokenAddress } = req.body;
 
@@ -33,11 +33,11 @@ const getTokenById = async (req, response) => {
     const result = await TokenModel.findOne({daoID: id}).lean()
     if(result.tokenType === "ERC20") {
       const linkedDao = await DAOModel.findById(result.daoID)
-      const tokenMeta = await getEthTokenMetadata(linkedDao?.network, result.tokenAddress)
-      if(tokenMeta) {
-        result.holders = tokenMeta?.holders
-      }else{
-        console.log(tokenMeta, linkedDao.address, result.tokenAddress)
+      try {
+        result.holders = await getEthTokenHoldersCount(linkedDao?.network, result.tokenAddress)
+      } catch (error) {
+        // The token itself comes from the database, so it is still returned without the count.
+        console.error("[getTokenById:holders]", { id, error: error.message })
       }
     }
     response.json(result);

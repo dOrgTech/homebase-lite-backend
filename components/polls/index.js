@@ -432,10 +432,10 @@ const linkProposal = async (req, response) => {
     if (typeof daoAddress !== "string" || validateAddress(daoAddress) !== ValidationResult.VALID) {
       throw new Error("Invalid DAO address");
     }
-    if (typeof proposalKey !== "string" || !proposalKey.trim()) {
+    if (!stripTags(proposalKey)) {
       throw new Error("Invalid proposal key");
     }
-    if (typeof proposalNetwork !== "string" || !proposalNetwork.trim()) {
+    if (!stripTags(proposalNetwork)) {
       throw new Error("Invalid network");
     }
 
@@ -475,8 +475,8 @@ const linkProposal = async (req, response) => {
 
     poll.onchainProposal = {
       daoAddress,
-      proposalKey: proposalKey.trim(),
-      network: proposalNetwork.trim(),
+      proposalKey: stripTags(proposalKey),
+      network: stripTags(proposalNetwork),
     };
     await poll.save();
 

@@ -22,6 +22,24 @@ describe('securePayload Middleware', () => {
 
   // Basic functionality tests
   describe('Basic Functionality', () => {
+    test('should leave the signed text as it was sent and clean everything else', () => {
+      const payloadBytes = 'Tezos Signed Message: site 2026 {"description":"<p>R&D <a href=\\"https://x.y\\">link</a></p>"}';
+      const req = mockRequest({ payloadBytes, note: '<script>alert(1)</script>hi' });
+
+      securePayload(req, mockResponse(), mockNext);
+
+      expect(req.body).toEqual({ payloadBytes, note: 'hi' });
+      expect(mockNext).toHaveBeenCalled();
+    });
+
+    test('should clean a signed text that is not a string', () => {
+      const req = mockRequest({ payloadBytes: { html: '<script>alert(1)</script>hi' } });
+
+      securePayload(req, mockResponse(), mockNext);
+
+      expect(req.body.payloadBytes).toEqual({ html: 'hi' });
+    });
+
     test('should call next() for clean requests', () => {
       const req = mockRequest({ text: 'clean text' });
       const res = mockResponse();

@@ -220,7 +220,11 @@ const securePayload = (req, res, next) => {
   try {
     // Sanitize the request body, query params, and URL params
     if (req.body && typeof req.body === 'object') {
+      const { payloadBytes } = req.body;
       req.body = sanitizeObject(req.body);
+      // The signed text stays exactly as sent, because changing it would invalidate the signature.
+      // Whatever is read from it is validated or cleaned by the handlers before it is stored.
+      if (typeof payloadBytes === 'string') req.body.payloadBytes = payloadBytes;
     }
 
     if (req.query && typeof req.query === 'object') {
