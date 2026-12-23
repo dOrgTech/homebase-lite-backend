@@ -1,9 +1,10 @@
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 module.exports = async () => {
-  const mongoServer = await MongoMemoryServer.create();
+  // A replica set, because the API uses transactions and production (Atlas) supports them.
+  const mongoServer = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   process.env.TEST_MONGO_URI = mongoServer.getUri();
 
-  // Store the MongoMemoryServer instance in a global variable
+  // Kept for globalTestTeardown.js
   global.__MONGOSERVER__ = mongoServer;
 };

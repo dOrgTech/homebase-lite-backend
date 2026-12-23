@@ -29,7 +29,7 @@ const createTestEtherlinkDAO = (overrides = {}) => ({
   tokenType: 'ERC20',
   requiredTokenOwnership: true,
   allowPublicAccess: true,
-  network: 'etherlink-testnet',
+  network: 'etherlink_shadownet',
   votingAddressesCount: 2,
   daoContract: null,
   ...overrides
@@ -106,20 +106,16 @@ const createDAOPayload = (network = 'ghostnet') => {
   };
 };
 
-const createEtherlinkDAOPayload = () => ({
-  network: 'etherlink-testnet',
-  tokenAddress: '0xTestTokenContract',
-  symbol: 'ETT',
-  name: 'Etherlink Test DAO',
-  description: 'An Etherlink test DAO',
-  linkToTerms: 'https://example.com/terms',
-  picUri: 'ipfs://test',
-  requiredTokenOwnership: true,
-  allowPublicAccess: true,
-  daoContract: null,
-  decimals: '18',
-  publicKey: '0xTestPublicKey'
-});
+/** Request body signed the way the app does it on Etherlink: the text is signed, the address is sent as publicKey. */
+const signEtherlinkRequest = async (wallet, data, date = new Date()) => {
+  const payloadBytes = `Tezos Signed Message: homebase.com ${date.toISOString()} ${JSON.stringify(data)}`;
+  return {
+    network: 'etherlink_shadownet',
+    payloadBytes,
+    signature: await wallet.signMessage(payloadBytes),
+    publicKey: wallet.address
+  };
+};
 
 const createPollPayload = (daoId, choices = ['Yes', 'No']) => {
   const data = {
@@ -174,7 +170,7 @@ module.exports = {
   createTestVote,
   createValidTezosPayload,
   createDAOPayload,
-  createEtherlinkDAOPayload,
+  signEtherlinkRequest,
   createPollPayload,
   createVotePayload,
   createMultiVotePayload
