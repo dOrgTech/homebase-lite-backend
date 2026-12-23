@@ -1,6 +1,11 @@
 const axios = require('axios');
 const MockAdapter = require('axios-mock-adapter');
 
+// Test files run in parallel and clear their collections, so each worker gets its own database.
+const mongoUri = new URL(process.env.TEST_MONGO_URI);
+mongoUri.pathname = `/test_${process.env.JEST_WORKER_ID}`;
+process.env.TEST_MONGO_URI = mongoUri.toString();
+
 const axiosMock = new MockAdapter(axios);
 
 global.axiosMock = axiosMock;

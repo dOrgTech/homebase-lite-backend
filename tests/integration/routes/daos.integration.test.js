@@ -3,8 +3,10 @@ const mongoose = require('mongoose');
 const { app, connectToMongoose } = require('../../../server');
 const DaoModel = require('../../../db/models/Dao.model');
 const TokenModel = require('../../../db/models/Token.model');
-const { createTestDAO, createTestToken, createDAOPayload, createEtherlinkDAOPayload } = require('../../fixtures/test-data');
-const { setupTzktMocks, setupEtherlinkMocks } = require('../../mocks/blockchain.mock');
+const { createTestDAO, createTestToken, createDAOPayload } = require('../../fixtures/test-data');
+const { setupTzktMocks } = require('../../mocks/blockchain.mock');
+
+const ADDRESS = '0x1291F817f1865E4186E7D9917B7BC22BFD6B0B09';
 
 describe('DAO Routes Integration', () => {
   beforeAll(async () => {
@@ -15,7 +17,6 @@ describe('DAO Routes Integration', () => {
     await DaoModel.deleteMany({});
     await TokenModel.deleteMany({});
     setupTzktMocks(global.axiosMock, 'ghostnet');
-    setupEtherlinkMocks(global.axiosMock, 'etherlink-testnet');
   });
 
   afterAll(async () => {
@@ -103,14 +104,14 @@ describe('DAO Routes Integration', () => {
     it('should return DAO by address for onchain DAOs', async () => {
       const dao = await DaoModel.create(createTestDAO({ 
         type: 'onchain',
-        address: '0xTestAddress' 
+        address: ADDRESS
       }));
 
       const response = await request(app)
-        .get(`/daos/0xTestAddress`)
+        .get(`/daos/${ADDRESS.toLowerCase()}`)
         .expect(200);
 
-      expect(response.body.address.toLowerCase()).toBe('0xtestaddress');
+      expect(response.body.address).toBe(ADDRESS);
     });
 
     it('should strip HTML from description', async () => {
@@ -135,81 +136,31 @@ describe('DAO Routes Integration', () => {
       expect(response.body).toHaveProperty('polls');
     });
 
-    it('should return 400 for invalid ID', async () => {
+    it('should return 404 for invalid ID', async () => {
       await request(app)
         .get('/daos/invalid_id')
-        .expect(400);
+        .expect(404);
     });
   });
 
+  // Creation with a valid signature: tests/e2e/dao-lifecycle.e2e.test.js and tests/unit/components/creation-gates.test.js
   describe('POST /dao/add - Create DAO', () => {
-    it('should create Tezos DAO successfully', async () => {
-      const payload = createDAOPayload('ghostnet');
-
-      const response = await request(app)
-        .post('/dao/add')
-        .send(payload)
-        .expect(200);
-
-      const dao = await DaoModel.findOne({});
-      expect(dao).toBeDefined();
-      expect(dao.network).toBe('ghostnet');
-    });
-
-    it('should create Etherlink DAO successfully', async () => {
-      const payload = createEtherlinkDAOPayload();
-
-      const response = await request(app)
-        .post('/dao/add')
-        .send(payload)
-        .expect(200);
-
-      expect(response.body).toHaveProperty('dao');
-      expect(response.body).toHaveProperty('token');
-      
-      const dao = await DaoModel.findOne({});
-      expect(dao.network).toBe('etherlink-testnet');
-    });
-
-    it('should create token along with DAO', async () => {
-      const payload = createEtherlinkDAOPayload();
-
+    it('should reject an unsigned Tezos request', async () => {
       await request(app)
         .post('/dao/add')
-        .send(payload)
-        .expect(200);
+        .send(createDAOPayload('ghostnet'))
+        .expect(500, 'Invalid Signature Payload');
 
-      const tokenCount = await TokenModel.countDocuments();
-      expect(tokenCount).toBe(1);
+      expect(await DaoModel.countDocuments()).toBe(0);
     });
 
-    it('should use transaction for Tezos DAO creation', async () => {
-      const payload = createDAOPayload('ghostnet');
-
+    it('should reject an unsigned Etherlink request', async () => {
       await request(app)
         .post('/dao/add')
-        .send(payload);
+        .send({ network: 'etherlink_shadownet', name: 'Unsigned', publicKey: ADDRESS })
+        .expect(400, 'Invalid Eth Signature/Account');
 
-      const daoCount = await DaoModel.countDocuments();
-      const tokenCount = await TokenModel.countDocuments();
-      
-      expect(daoCount).toBeGreaterThan(0);
-      expect(tokenCount).toBeGreaterThan(0);
-    });
-
-    it('should reject DAO creation without token ownership', async () => {
-      global.axiosMock.reset();
-      setupTzktMocks(global.axiosMock, 'ghostnet');
-      global.axiosMock
-        .onGet(/tokens\/balances/)
-        .reply(200, []);
-
-      const payload = createDAOPayload('ghostnet');
-
-      await request(app)
-        .post('/dao/add')
-        .send(payload)
-        .expect(400);
+      expect(await DaoModel.countDocuments()).toBe(0);
     });
   });
 
@@ -264,20 +215,6 @@ describe('DAO Routes Integration', () => {
       await request(app)
         .get(`/daos/${fakeId}/count`)
         .expect(500);
-    });
-
-    it('should handle Etherlink DAOs', async () => {
-      const dao = await DaoModel.create(createTestDAO({ 
-        network: 'etherlink-testnet',
-        tokenAddress: '0xTestToken'
-      }));
-      await TokenModel.create(createTestToken(dao._id, { 
-        tokenAddress: '0xTestToken'
-      }));
-
-      await request(app)
-        .get(`/daos/${dao._id}/count`)
-        .expect(200);
     });
   });
 

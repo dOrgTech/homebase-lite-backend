@@ -1,200 +1,120 @@
-const { setupEtherlinkMocks } = require('../mocks/blockchain.mock');
+/**
+ * Runs the real ethers client; only the HTTP calls to the Etherlink node and explorer are stubbed.
+ */
+const { ethers } = require('ethers');
 const {
+  assertEthNetwork,
   getEthCurrentBlockNumber,
   getEthTokenMetadata,
-  getEthUserBalanceAtLevel,
   getEthTotalSupply,
-  getEthTokenHoldersCount
+  getEthUserBalanceAtLevel
 } = require('../../utils-eth');
 
+const NETWORK = 'etherlink_shadownet';
+const TOKEN = '0x444aC1384afA71700eeBDC5d3b05256C8229F008';
+const USER = '0x1111111111111111111111111111111111111111';
+const erc20 = new ethers.Interface([
+  'function balanceOf(address) view returns (uint256)',
+  'function totalSupply() view returns (uint256)'
+]);
+const hash = `0x${'11'.repeat(32)}`;
+const block = {
+  number: '0xf4240', hash, parentHash: hash, timestamp: '0x65000000', nonce: '0x0000000000000000', difficulty: '0x0',
+  gasLimit: '0x1', gasUsed: '0x0', miner: USER, extraData: '0x', baseFeePerGas: '0x1', transactions: []
+};
+
+let calls;
+let failCalls;
+
+const answer = ({ id, method, params }) => {
+  calls.push({ method, params });
+  if (method === 'eth_chainId') return { jsonrpc: '2.0', id, result: '0x1f47b' };
+  if (method === 'eth_getBlockByNumber' && !failCalls) return { jsonrpc: '2.0', id, result: block };
+  if (method === 'eth_call') {
+    const { name } = erc20.parseTransaction({ data: params[0].data });
+    const value = name === 'balanceOf' ? 100000000000000000000n : 1000000000000000000000000n;
+    return { jsonrpc: '2.0', id, result: erc20.encodeFunctionResult(name, [value]) };
+  }
+  return { jsonrpc: '2.0', id, error: { code: -32000, message: 'node error' } };
+};
+
 describe('Utils - Etherlink Functions', () => {
+  const originalFetch = global.fetch;
+  let urls;
+
+  beforeAll(() => {
+    ethers.FetchRequest.registerGetUrl(async req => {
+      urls.push(req.url);
+      const payload = JSON.parse(Buffer.from(req.body).toString());
+      const result = Array.isArray(payload) ? payload.map(answer) : answer(payload);
+      return { statusCode: 200, statusMessage: 'OK', headers: {}, body: Buffer.from(JSON.stringify(result)) };
+    });
+  });
+
   beforeEach(() => {
-    setupEtherlinkMocks(global.axiosMock, 'etherlink-testnet');
+    calls = [];
+    urls = [];
+    failCalls = false;
   });
 
-  describe('getEthCurrentBlockNumber', () => {
-    it('should fetch current block number', async () => {
-      const result = await getEthCurrentBlockNumber('etherlink-testnet');
-      
-      expect(result).toBe('1000000');
-    });
-
-    it('should handle different networks', async () => {
-      setupEtherlinkMocks(global.axiosMock, 'etherlink-mainnet');
-      const result = await getEthCurrentBlockNumber('etherlink-mainnet');
-      
-      expect(result).toBeDefined();
-      expect(typeof result).toBe('string');
-    });
-
-    it('should handle API errors', async () => {
-      global.axiosMock.reset();
-      global.axiosMock
-        .onGet(/https:\/\/.*\.explorer\.etherlink\.com\/api\/v2\/blocks/)
-        .reply(500);
-
-      await expect(getEthCurrentBlockNumber('etherlink-testnet')).rejects.toThrow();
-    });
-
-    it('should handle network timeout', async () => {
-      global.axiosMock.reset();
-      global.axiosMock
-        .onGet(/https:\/\/.*\.explorer\.etherlink\.com\/api\/v2\/blocks/)
-        .timeout();
-
-      await expect(getEthCurrentBlockNumber('etherlink-testnet')).rejects.toThrow();
-    });
+  afterEach(() => {
+    global.fetch = originalFetch;
   });
 
-  describe('getEthTokenMetadata', () => {
-    it('should fetch ERC20 token metadata', async () => {
-      const result = await getEthTokenMetadata('etherlink-testnet', '0xTestToken');
-      
-      expect(result).toBeDefined();
-      expect(result.name).toBe('Etherlink Test Token');
-      expect(result.symbol).toBe('ETT');
-      expect(result.decimals).toBe('18');
-      expect(result.type).toBe('ERC-20');
-    });
-
-    it('should include holder count in metadata', async () => {
-      const result = await getEthTokenMetadata('etherlink-testnet', '0xTestToken');
-      
-      expect(result.holders).toBeDefined();
-      expect(result.holders).toBe('100');
-    });
-
-    it('should handle invalid token address', async () => {
-      global.axiosMock.reset();
-      global.axiosMock
-        .onGet(/https:\/\/.*\.explorer\.etherlink\.com\/api\/v2\/tokens/)
-        .reply(404);
-
-      await expect(getEthTokenMetadata('etherlink-testnet', '0xInvalid')).rejects.toThrow();
-    });
-
-    it('should return total supply', async () => {
-      const result = await getEthTokenMetadata('etherlink-testnet', '0xTestToken');
-      
-      expect(result.total_supply).toBeDefined();
-      expect(typeof result.total_supply).toBe('string');
-    });
+  it('should only accept known networks', async () => {
+    expect(assertEthNetwork(NETWORK)).toBe(NETWORK);
+    expect(() => assertEthNetwork('etherlink-testnet')).toThrow('Network is not supported');
+    expect(() => assertEthNetwork('constructor')).toThrow('Network is not supported');
+    await expect(getEthCurrentBlockNumber('unknown')).rejects.toThrow('Network is not supported');
   });
 
-  describe('getEthUserBalanceAtLevel', () => {
-    it('should fetch user balance at block level', async () => {
-      const result = await getEthUserBalanceAtLevel(
-        'etherlink-testnet',
-        '0xTestUser',
-        '0xTestToken',
-        1000000
-      );
-      
-      expect(result).toBeDefined();
-      expect(result.toString()).toBe('100000000000000000000');
-    });
-
-    it('should return BigNumber instance', async () => {
-      const result = await getEthUserBalanceAtLevel(
-        'etherlink-testnet',
-        '0xTestUser',
-        '0xTestToken',
-        1000000
-      );
-      
-      expect(result.toString).toBeDefined();
-      expect(typeof result.toString()).toBe('function');
-    });
-
-    it('should handle zero balance', async () => {
-      global.axiosMock.reset();
-      setupEtherlinkMocks(global.axiosMock, 'etherlink-testnet');
-      
-      const result = await getEthUserBalanceAtLevel(
-        'etherlink-testnet',
-        '0xNoBalance',
-        '0xTestToken',
-        1000000
-      );
-      
-      expect(result.toString()).toBe('100000000000000000000');
-    });
-
-    it('should work without block level parameter', async () => {
-      const result = await getEthUserBalanceAtLevel(
-        'etherlink-testnet',
-        '0xTestUser',
-        '0xTestToken',
-        null
-      );
-      
-      expect(result).toBeDefined();
-    });
+  it('should ask the node of the requested network', async () => {
+    await getEthCurrentBlockNumber('etherlink_mainnet');
+    expect(new Set(urls)).toEqual(new Set(['https://node.mainnet.etherlink.com']));
   });
 
-  describe('getEthTotalSupply', () => {
-    it('should fetch total supply at specific block', async () => {
-      const result = await getEthTotalSupply(
-        'etherlink-testnet',
-        '0xTestToken',
-        1000000
-      );
-      
-      expect(result).toBeDefined();
-      expect(typeof result).toBe('string');
-    });
-
-    it('should return supply as string', async () => {
-      const result = await getEthTotalSupply(
-        'etherlink-testnet',
-        '0xTestToken',
-        1000000
-      );
-      
-      expect(result).toBe('1000000000000000000000000');
-    });
-
-    it('should handle contract errors', async () => {
-      global.axiosMock.reset();
-      global.axiosMock
-        .onGet(/https:\/\/.*\.explorer\.etherlink\.com\/api\/v2\/tokens/)
-        .reply(500);
-
-      await expect(
-        getEthTotalSupply('etherlink-testnet', '0xInvalid', 1000000)
-      ).rejects.toThrow();
-    });
+  it('should fetch the current block number', async () => {
+    expect(await getEthCurrentBlockNumber(NETWORK)).toBe(1000000);
   });
 
-  describe('getEthTokenHoldersCount', () => {
-    it('should count ERC20 token holders', async () => {
-      const result = await getEthTokenHoldersCount('etherlink-testnet', '0xTestToken');
-      
-      expect(result).toBe(3);
-    });
+  it('should read a balance at the requested block', async () => {
+    expect(await getEthUserBalanceAtLevel(NETWORK, USER, TOKEN, '900000')).toBe(100000000000000000000n);
 
-    it('should return number type', async () => {
-      const result = await getEthTokenHoldersCount('etherlink-testnet', '0xTestToken');
-      
-      expect(typeof result).toBe('number');
-    });
+    const [{ params }] = calls.filter(call => call.method === 'eth_call');
+    expect(params[0].to.toLowerCase()).toBe(TOKEN.toLowerCase());
+    expect(erc20.parseTransaction({ data: params[0].data }).args[0]).toBe(USER);
+    expect(Number(params[1])).toBe(900000);
+  });
 
-    it('should handle tokens with no holders', async () => {
-      global.axiosMock.reset();
-      global.axiosMock
-        .onGet(/https:\/\/.*\.explorer\.etherlink\.com\/api\/v2\/tokens\/.*\/holders/)
-        .reply(200, { items: [], next_page_params: null });
+  it('should read a balance at the current block when none is given', async () => {
+    await getEthUserBalanceAtLevel(NETWORK, USER, TOKEN, null);
 
-      const result = await getEthTokenHoldersCount('etherlink-testnet', '0xTestToken');
-      
-      expect(result).toBe(0);
-    });
+    const [{ params }] = calls.filter(call => call.method === 'eth_call');
+    expect(Number(params[1])).toBe(1000000);
+  });
 
-    it('should handle pagination', async () => {
-      const result = await getEthTokenHoldersCount('etherlink-testnet', '0xTestToken');
-      
-      expect(result).toBeGreaterThanOrEqual(0);
+  it('should read the total supply', async () => {
+    expect(await getEthTotalSupply(NETWORK, TOKEN, 900000)).toBe(1000000000000000000000000n);
+  });
+
+  it('should pass on node errors', async () => {
+    failCalls = true;
+    await expect(getEthCurrentBlockNumber(NETWORK)).rejects.toThrow('node error');
+  });
+
+  it('should read token metadata from the explorer', async () => {
+    global.fetch = jest.fn(async () => ({
+      json: async () => ({ name: 'Etherlink Test Token', symbol: 'ETT', decimals: '18', total_supply: '1000', holders: '100' })
+    }));
+
+    expect(await getEthTokenMetadata(NETWORK, TOKEN)).toEqual({
+      name: 'Etherlink Test Token', symbol: 'ETT', decimals: '18', totalSupply: '1000', holders: '100'
     });
+    expect(global.fetch).toHaveBeenCalledWith(`https://shadownet.explorer.etherlink.com/api/v2/tokens/${TOKEN}`);
+  });
+
+  it('should pass on explorer errors', async () => {
+    global.fetch = jest.fn().mockRejectedValue(new Error('explorer down'));
+    await expect(getEthTokenMetadata(NETWORK, TOKEN)).rejects.toThrow('explorer down');
   });
 });
-

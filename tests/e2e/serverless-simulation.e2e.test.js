@@ -26,15 +26,12 @@ describe('E2E: Serverless Simulation', () => {
 
   describe('Connection Reuse', () => {
     it('should cache connection across invocations', async () => {
-      const startTime = Date.now();
+      const connect = jest.spyOn(mongoose, 'connect');
       await connectToMongoose();
-      const firstCallDuration = Date.now() - startTime;
-
-      const secondStartTime = Date.now();
       await connectToMongoose();
-      const secondCallDuration = Date.now() - secondStartTime;
 
-      expect(secondCallDuration).toBeLessThan(firstCallDuration);
+      expect(connect).not.toHaveBeenCalled();
+      connect.mockRestore();
     });
 
     it('should not leak connections', async () => {

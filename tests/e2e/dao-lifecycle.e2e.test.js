@@ -1,13 +1,72 @@
+/**
+ * A community from creation to a counted vote, over HTTP with real wallet signatures.
+ * Only the chain lookups are stubbed.
+ */
+const mockBalances = {};
+jest.mock('../../utils-eth', () => ({
+  ...jest.requireActual('../../utils-eth'),
+  getEthCurrentBlockNumber: jest.fn(async () => 1000000),
+  getEthTotalSupply: jest.fn(async () => 1000000n),
+  getEthUserBalanceAtLevel: jest.fn(async (network, address) => mockBalances[address] ?? 0n)
+}));
+
 const request = require('supertest');
 const mongoose = require('mongoose');
+const { ethers } = require('ethers');
 const { app, connectToMongoose } = require('../../server');
 const DaoModel = require('../../db/models/Dao.model');
 const PollModel = require('../../db/models/Poll.model');
 const ChoiceModel = require('../../db/models/Choice.model');
 const TokenModel = require('../../db/models/Token.model');
-const { setupTzktMocks, setupEtherlinkMocks } = require('../mocks/blockchain.mock');
+const { signEtherlinkRequest } = require('../fixtures/test-data');
 
-describe('E2E: Complete DAO Lifecycle', () => {
+const alice = ethers.Wallet.createRandom();
+const bob = ethers.Wallet.createRandom();
+const outsider = ethers.Wallet.createRandom();
+
+const daoData = {
+  network: 'etherlink_shadownet',
+  tokenAddress: '0x444aC1384afA71700eeBDC5d3b05256C8229F008',
+  symbol: 'ETT',
+  decimals: '18',
+  name: 'Test DAO',
+  description: 'A test DAO',
+  linkToTerms: 'https://example.com/terms',
+  picUri: 'ipfs://test',
+  requiredTokenOwnership: true,
+  allowPublicAccess: true,
+  daoContract: null
+};
+
+const post = async (path, wallet, data, date) =>
+  request(app).post(path).send(await signEtherlinkRequest(wallet, data, date));
+
+const createDao = async () => (await post('/dao/add', alice, daoData)).body.dao;
+
+const createPoll = async daoID => {
+  const response = await post('/poll/add', alice, {
+    daoID,
+    name: 'Should we proceed?',
+    description: 'A test proposal',
+    externalLink: '',
+    endTime: String(Date.now() + 86400000),
+    votingStrategy: 0,
+    choices: ['Yes', 'No', 'Abstain']
+  });
+  expect(response.status).toBe(200);
+  const choices = await ChoiceModel.find({ pollID: response.body.pollId }).lean();
+  return { pollID: response.body.pollId, choiceId: name => choices.find(choice => choice.name === name)._id.toString() };
+};
+
+const vote = (wallet, pollID, choiceId, date) =>
+  post('/update/choice', wallet, [{ pollID, choiceId, address: wallet.address }], date);
+
+const votesByChoice = async pollID => {
+  const { body } = await request(app).get(`/choices/${pollID}/find`).expect(200);
+  return Object.fromEntries(body.map(choice => [choice.name, choice.walletAddresses.map(voter => voter.address)]));
+};
+
+describe('E2E: Etherlink community lifecycle', () => {
   beforeAll(async () => {
     await connectToMongoose();
   });
@@ -17,253 +76,70 @@ describe('E2E: Complete DAO Lifecycle', () => {
     await PollModel.deleteMany({});
     await ChoiceModel.deleteMany({});
     await TokenModel.deleteMany({});
-    setupTzktMocks(global.axiosMock, 'ghostnet');
-    setupEtherlinkMocks(global.axiosMock, 'etherlink-testnet');
+    mockBalances[alice.address] = 100n;
+    mockBalances[bob.address] = 50n;
   });
 
   afterAll(async () => {
     await mongoose.connection.close();
   });
 
-  describe('Etherlink Lite DAO Lifecycle', () => {
-    it('should complete full DAO lifecycle from creation to voting', async () => {
-      const createDaoPayload = {
-        network: 'etherlink-testnet',
-        tokenAddress: '0xTestToken',
-        symbol: 'ETT',
-        name: 'Test DAO',
-        description: 'A test DAO',
-        linkToTerms: 'https://example.com/terms',
-        picUri: 'ipfs://test',
-        requiredTokenOwnership: true,
-        allowPublicAccess: true,
-        daoContract: null,
-        decimals: '18',
-        publicKey: '0xUser1'
-      };
+  it('should go from creation to a counted vote', async () => {
+    const created = await post('/dao/add', alice, daoData);
+    expect(created.status).toBe(200);
+    expect(created.body.dao.members).toEqual([alice.address]);
+    expect(created.body.token.symbol).toBe('ETT');
+    const daoID = created.body.dao._id;
 
-      const createDaoRes = await request(app)
-        .post('/dao/add')
-        .send(createDaoPayload)
-        .expect(200);
+    const { pollID, choiceId } = await createPoll(daoID);
+    expect((await DaoModel.findById(daoID)).polls).toHaveLength(1);
+    const { body: poll } = await request(app).get(`/polls/${pollID}/polls`).expect(200);
+    expect(poll).toMatchObject({ name: 'Should we proceed?', author: alice.address, referenceBlock: '1000000' });
 
-      expect(createDaoRes.body).toHaveProperty('dao');
-      expect(createDaoRes.body).toHaveProperty('token');
-      const daoId = createDaoRes.body.dao._id;
+    expect((await vote(alice, pollID, choiceId('Yes'))).body).toEqual({ success: true });
+    expect((await vote(bob, pollID, choiceId('No'))).body).toEqual({ success: true });
 
-      await global.testUtils.wait(100);
-
-      const createPollPayload = {
-        network: 'etherlink-testnet',
-        daoID: daoId.toString(),
-        name: 'Should we proceed?',
-        description: 'A test proposal',
-        externalLink: '',
-        endTime: (Date.now() + 86400000).toString(),
-        votingStrategy: 0,
-        isXTZ: false,
-        choices: ['Yes', 'No', 'Abstain'],
-        publicKey: '0xUser1',
-        signature: 'test_sig'
-      };
-
-      const createPollRes = await request(app)
-        .post('/polls/add')
-        .send(createPollPayload)
-        .expect(200);
-
-      expect(createPollRes.body.pollId).toBeDefined();
-      const pollId = createPollRes.body.pollId;
-
-      await global.testUtils.wait(100);
-
-      const poll = await PollModel.findById(pollId);
-      const choices = await ChoiceModel.find({ pollID: pollId });
-      expect(choices.length).toBe(3);
-
-      const vote1Payload = {
-        network: 'etherlink-testnet',
-        payloadObj: [{
-          pollID: pollId.toString(),
-          choiceId: choices[0]._id.toString(),
-          address: '0xUser1'
-        }],
-        payloadBytes: 'test1',
-        publicKey: '0xUser1',
-        signature: 'sig1'
-      };
-
-      await request(app)
-        .post('/choices/vote')
-        .send(vote1Payload)
-        .expect(200);
-
-      const vote2Payload = {
-        network: 'etherlink-testnet',
-        payloadObj: [{
-          pollID: pollId.toString(),
-          choiceId: choices[0]._id.toString(),
-          address: '0xUser2'
-        }],
-        payloadBytes: 'test2',
-        publicKey: '0xUser2',
-        signature: 'sig2'
-      };
-
-      await request(app)
-        .post('/choices/vote')
-        .send(vote2Payload)
-        .expect(200);
-
-      const voteCountRes = await request(app)
-        .get(`/polls/${pollId}/votes/count`)
-        .expect(200);
-
-      expect(voteCountRes.body).toBeGreaterThan(0);
-
-      const finalPollRes = await request(app)
-        .get(`/polls/${pollId}`)
-        .expect(200);
-
-      expect(finalPollRes.body.name).toBe('Should we proceed?');
-    });
+    expect(await votesByChoice(pollID)).toEqual({ Yes: [alice.address], No: [bob.address], Abstain: [] });
+    await request(app).get(`/choices/${pollID}/votes`).expect(200, '2');
   });
 
-  describe('Vote Change Scenario', () => {
-    it('should allow user to change their vote', async () => {
-      const dao = await DaoModel.create({
-        name: 'Test DAO',
-        tokenAddress: '0xTestToken',
-        tokenType: 'ERC20',
-        network: 'etherlink-testnet',
-        votingAddressesCount: 0,
-        members: []
-      });
+  it('should move the vote when a voter changes their mind', async () => {
+    const { pollID, choiceId } = await createPoll((await createDao())._id);
+    const now = Date.now();
 
-      await TokenModel.create({
-        tokenAddress: '0xTestToken',
-        tokenType: 'ERC20',
-        symbol: 'ETT',
-        daoID: dao._id,
-        decimals: '18'
-      });
+    expect((await vote(alice, pollID, choiceId('Yes'), new Date(now - 1000))).status).toBe(200);
+    expect((await vote(alice, pollID, choiceId('No'), new Date(now))).status).toBe(200);
 
-      const poll = await PollModel.create({
-        name: 'Test Poll',
-        description: 'Test',
-        daoID: dao._id.toString(),
-        startTime: Date.now().toString(),
-        endTime: (Date.now() + 86400000).toString(),
-        referenceBlock: '1000000',
-        totalSupplyAtReferenceBlock: '1000000',
-        author: '0xUser1',
-        votingStrategy: 0,
-        isXTZ: false,
-        choices: []
-      });
-
-      const choice1 = await ChoiceModel.create({
-        name: 'Yes',
-        pollID: poll._id,
-        walletAddresses: []
-      });
-
-      const choice2 = await ChoiceModel.create({
-        name: 'No',
-        pollID: poll._id,
-        walletAddresses: []
-      });
-
-      const firstVote = {
-        network: 'etherlink-testnet',
-        payloadObj: [{
-          pollID: poll._id.toString(),
-          choiceId: choice1._id.toString(),
-          address: '0xUser1'
-        }],
-        payloadBytes: 'test1',
-        publicKey: '0xUser1',
-        signature: 'sig1'
-      };
-
-      await request(app)
-        .post('/choices/vote')
-        .send(firstVote)
-        .expect(200);
-
-      await global.testUtils.wait(100);
-
-      const secondVote = {
-        network: 'etherlink-testnet',
-        payloadObj: [{
-          pollID: poll._id.toString(),
-          choiceId: choice2._id.toString(),
-          address: '0xUser1'
-        }],
-        payloadBytes: 'test2',
-        publicKey: '0xUser1',
-        signature: 'sig2'
-      };
-
-      await request(app)
-        .post('/choices/vote')
-        .send(secondVote)
-        .expect(200);
-
-      const updatedChoice2 = await ChoiceModel.findById(choice2._id);
-      const userVotes = updatedChoice2.walletAddresses.filter(w => w.address === '0xUser1');
-      expect(userVotes.length).toBeGreaterThan(0);
-    });
+    expect(await votesByChoice(pollID)).toEqual({ Yes: [], No: [alice.address], Abstain: [] });
   });
 
-  describe('Poll End Validation', () => {
-    it('should reject votes after poll ends', async () => {
-      const dao = await DaoModel.create({
-        name: 'Test DAO',
-        tokenAddress: '0xTestToken',
-        tokenType: 'ERC20',
-        network: 'etherlink-testnet',
-        votingAddressesCount: 0,
-        members: []
-      });
+  it('should refuse wallets without the token', async () => {
+    const refusedDao = await post('/dao/add', outsider, daoData);
+    expect(refusedDao.status).toBe(400);
+    expect(await DaoModel.countDocuments()).toBe(0);
 
-      const poll = await PollModel.create({
-        name: 'Ended Poll',
-        description: 'Test',
-        daoID: dao._id.toString(),
-        startTime: (Date.now() - 10000).toString(),
-        endTime: (Date.now() - 1000).toString(),
-        referenceBlock: '1000000',
-        totalSupplyAtReferenceBlock: '1000000',
-        author: '0xUser1',
-        votingStrategy: 0,
-        isXTZ: false,
-        choices: []
-      });
+    const { pollID, choiceId } = await createPoll((await createDao())._id);
+    const refusedVote = await vote(outsider, pollID, choiceId('Yes'));
+    expect(refusedVote.status).toBe(400);
+    expect(await votesByChoice(pollID)).toEqual({ Yes: [], No: [], Abstain: [] });
+  });
 
-      const choice = await ChoiceModel.create({
-        name: 'Yes',
-        pollID: poll._id,
-        walletAddresses: []
-      });
+  it('should refuse a vote cast in the name of another wallet', async () => {
+    const { pollID, choiceId } = await createPoll((await createDao())._id);
 
-      const votePayload = {
-        network: 'etherlink-testnet',
-        payloadObj: [{
-          pollID: poll._id.toString(),
-          choiceId: choice._id.toString(),
-          address: '0xUser1'
-        }],
-        payloadBytes: 'test',
-        publicKey: '0xUser1',
-        signature: 'sig'
-      };
+    const response = await post('/update/choice', bob, [{ pollID, choiceId: choiceId('Yes'), address: alice.address }]);
 
-      await request(app)
-        .post('/choices/vote')
-        .send(votePayload)
-        .expect(400);
-    });
+    expect(response.status).toBe(400);
+    expect(await votesByChoice(pollID)).toEqual({ Yes: [], No: [], Abstain: [] });
+  });
+
+  it('should refuse votes after the poll ends', async () => {
+    const { pollID, choiceId } = await createPoll((await createDao())._id);
+    await PollModel.updateOne({ _id: pollID }, { $set: { endTime: String(Date.now() - 1000) } });
+
+    const response = await vote(alice, pollID, choiceId('Yes'));
+
+    expect(response.status).toBe(400);
+    expect(response.body.message).toBe('Proposal Already Ended');
   });
 });
-

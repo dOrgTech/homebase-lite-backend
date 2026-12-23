@@ -97,20 +97,6 @@ const setupTzktMocks = (axiosMock, network = 'ghostnet') => {
     .reply(200, mockTzktResponses.getContractStorage('KT1TestContract'));
 };
 
-const setupEtherlinkMocks = (axiosMock, network = 'etherlink-testnet') => {
-  axiosMock
-    .onGet(new RegExp(`https://${network}\\.explorer\\.etherlink\\.com/api/v2/blocks`))
-    .reply(200, mockEtherlinkResponses.getCurrentBlock());
-
-  axiosMock
-    .onGet(new RegExp(`https://${network}\\.explorer\\.etherlink\\.com/api/v2/tokens/0x.*`))
-    .reply(200, mockEtherlinkResponses.getTokenMetadata('0xTestToken'));
-
-  axiosMock
-    .onGet(new RegExp(`https://${network}\\.explorer\\.etherlink\\.com/api/v2/tokens/0x.*/holders`))
-    .reply(200, mockEtherlinkResponses.getTokenHolders('0xTestToken'));
-};
-
 const mockTaquitoToolkit = () => {
   return {
     contract: {
@@ -161,7 +147,6 @@ module.exports = {
   mockTzktResponses,
   mockEtherlinkResponses,
   setupTzktMocks,
-  setupEtherlinkMocks,
   mockTaquitoToolkit,
   mockEthersProvider,
   mockERC20Contract,
