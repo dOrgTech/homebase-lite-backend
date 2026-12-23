@@ -43,11 +43,11 @@ const post = async (path, wallet, data, date) =>
 
 const createDao = async () => (await post('/dao/add', alice, daoData)).body.dao;
 
-const createPoll = async daoID => {
+const createPoll = async (daoID, description = 'A test proposal') => {
   const response = await post('/poll/add', alice, {
     daoID,
     name: 'Should we proceed?',
-    description: 'A test proposal',
+    description,
     externalLink: '',
     endTime: String(Date.now() + 86400000),
     votingStrategy: 0,
@@ -101,6 +101,55 @@ describe('E2E: Etherlink community lifecycle', () => {
 
     expect(await votesByChoice(pollID)).toEqual({ Yes: [alice.address], No: [bob.address], Abstain: [] });
     await request(app).get(`/choices/${pollID}/votes`).expect(200, '2');
+  });
+
+  it('should accept formatted text with links, images and special characters', async () => {
+    const description =
+      '<p>R&D budget < 10%, see <a href="https://forum.tezos.com">the forum</a></p><img src="https://example.com/chart.png">';
+
+    const created = await post('/dao/add', alice, { ...daoData, name: 'R&D <3', description });
+    expect(created.status).toBe(200);
+
+    const { pollID } = await createPoll(created.body.dao._id, description);
+    const { body: poll } = await request(app).get(`/polls/${pollID}/polls`).expect(200);
+    expect(poll.description).toContain('href="https://forum.tezos.com"');
+    expect(poll.description).toContain('src="https://example.com/chart.png"');
+  });
+
+  it('should strip scripts from signed text before storing it', async () => {
+    const description = '<p>Vote</p><script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:alert(3)">x</a>';
+
+    const created = await post('/dao/add', alice, {
+      ...daoData,
+      name: '<script>alert(1)</script>Test DAO',
+      description,
+      linkToTerms: 'javascript:alert(1)'
+    });
+    expect(created.status).toBe(200);
+    const { pollID } = await createPoll(created.body.dao._id, description);
+
+    const dao = await DaoModel.findById(created.body.dao._id).lean();
+    expect(dao.name).toBe('Test DAO');
+    expect(dao.linkToTerms).toBe('');
+    const poll = await PollModel.findById(pollID).lean();
+    for (const stored of [dao.description, poll.description]) {
+      expect(stored).toContain('<p>Vote</p>');
+      expect(stored).not.toMatch(/script|onerror/i);
+    }
+  });
+
+  it('should strip markup from a linked proposal', async () => {
+    const { pollID } = await createPoll((await createDao())._id);
+
+    const response = await post(`/polls/${pollID}/link-proposal`, alice, {
+      daoAddress: 'KT1PY9PXm8NMAgSEZg7bUtFjmV2Sj64bKuVV',
+      proposalKey: 'abc12edb<img src=x onerror=alert(1)>',
+      network: 'mainnet<script>alert(1)</script>'
+    });
+
+    expect(response.status).toBe(200);
+    const { onchainProposal } = await PollModel.findById(pollID).lean();
+    expect(onchainProposal).toMatchObject({ proposalKey: 'abc12edb', network: 'mainnet' });
   });
 
   it('should move the vote when a voter changes their mind', async () => {

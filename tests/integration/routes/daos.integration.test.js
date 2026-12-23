@@ -1,9 +1,15 @@
+jest.mock('../../../utils-eth', () => ({
+  ...jest.requireActual('../../../utils-eth'),
+  getEthTokenHoldersCount: jest.fn()
+}));
+
 const request = require('supertest');
 const mongoose = require('mongoose');
 const { app, connectToMongoose } = require('../../../server');
+const utilsEth = require('../../../utils-eth');
 const DaoModel = require('../../../db/models/Dao.model');
 const TokenModel = require('../../../db/models/Token.model');
-const { createTestDAO, createTestToken, createDAOPayload } = require('../../fixtures/test-data');
+const { createTestDAO, createTestEtherlinkDAO, createTestToken, createDAOPayload } = require('../../fixtures/test-data');
 const { setupTzktMocks } = require('../../mocks/blockchain.mock');
 
 const ADDRESS = '0x1291F817f1865E4186E7D9917B7BC22BFD6B0B09';
@@ -207,6 +213,31 @@ describe('DAO Routes Integration', () => {
 
       const updatedDao = await DaoModel.findById(dao._id);
       expect(updatedDao.votingAddressesCount).toBeGreaterThanOrEqual(0);
+    });
+
+    it('should update the count of an Etherlink community', async () => {
+      utilsEth.getEthTokenHoldersCount.mockResolvedValue(42);
+      const dao = await DaoModel.create(createTestEtherlinkDAO({ tokenAddress: ADDRESS }));
+      await TokenModel.create(createTestToken(dao._id, { tokenAddress: ADDRESS, tokenType: 'ERC20' }));
+
+      await request(app)
+        .post(`/daos/count/${dao._id}`)
+        .expect(200);
+
+      expect(utilsEth.getEthTokenHoldersCount).toHaveBeenCalledWith('etherlink_shadownet', ADDRESS);
+      expect((await DaoModel.findById(dao._id)).votingAddressesCount).toBe(42);
+    });
+
+    it('should keep the last count when the explorer is not available', async () => {
+      utilsEth.getEthTokenHoldersCount.mockRejectedValue(new Error('The explorer answered 403'));
+      const dao = await DaoModel.create(createTestEtherlinkDAO({ tokenAddress: ADDRESS, votingAddressesCount: 7 }));
+      await TokenModel.create(createTestToken(dao._id, { tokenAddress: ADDRESS, tokenType: 'ERC20' }));
+
+      await request(app)
+        .post(`/daos/count/${dao._id}`)
+        .expect(500);
+
+      expect((await DaoModel.findById(dao._id)).votingAddressesCount).toBe(7);
     });
 
     it('should return 500 if DAO not found', async () => {

@@ -1,4 +1,3 @@
-const { default: BigNumber } = require('bignumber.js');
 const { ethers, JsonRpcProvider } = require('ethers');
 
 const tokenAbiForErc20 = [
@@ -327,10 +326,12 @@ const ETH_NETWORKS = {
     etherlink_mainnet: {
         rpc: "https://node.mainnet.etherlink.com",
         rest: "https://explorer.etherlink.com/api/v2",
+        chainId: 42793,
     },
     etherlink_shadownet: {
         rpc: "https://node.shadownet.etherlink.com",
         rest: "https://shadownet.explorer.etherlink.com/api/v2",
+        chainId: 127823,
     },
     etherlink_testnet: {
         rpc: "https://node.ghostnet.etherlink.com",
@@ -373,33 +374,26 @@ async function getEthDaoToken(network, daoAddress) {
     }
 }
 
-async function _getEthTokenMetadataWithRpc(network, tokenAddress) {
-    const provider = _getEthProvider(network);
-    const tokenContract = new ethers.Contract(tokenAddress, tokenAbiForErc20, provider);
-    const symbol = await tokenContract.symbol();
-    const decimals = await tokenContract.decimals();
-    const name = await tokenContract.name();
-    const totalSupply = await tokenContract.totalSupply();
-    return {
-        name,
-        decimals: Number(decimals),
-        symbol,
-        totalSupply: BigNumber(totalSupply).toString(),
-    };
+/**
+ * Number of addresses holding a token, from the block explorer. The public explorers answer programs
+ * with a bot check whenever they choose to (mainnet does), so with BLOCKSCOUT_API_KEY set the
+ * explorer's keyed API is used instead. Throws when the count is not available.
+ */
+async function getEthTokenHoldersCount(network, tokenAddress) {
+    const { chainId } = ETH_NETWORKS[assertEthNetwork(network)];
+    if (!ethers.isAddress(tokenAddress)) throw new Error("Invalid token address");
+    const apiKey = chainId && process.env.BLOCKSCOUT_API_KEY;
+    const url = apiKey ? `https://api.blockscout.com/${chainId}/api/v2` : _getEthRestEndpoint(network);
+    const response = await fetch(`${url}/tokens/${tokenAddress}`, {
+        headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
+        signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error(`The explorer answered ${response.status}`);
+    const { holders_count: holders } = await response.json();
+    if (!/^\d+$/.test(String(holders))) throw new Error("The explorer has no holder count for this token");
+    return Number(holders);
 }
 
-async function _getEthTokenMetadataWithRest(network, tokenAddress) {
-    const url = _getEthRestEndpoint(network)
-    const response = await fetch(`${url}/tokens/${tokenAddress}`)
-    const data = await response.json()
-    return {
-        name: data?.name,
-        decimals: data?.decimals,
-        symbol: data?.symbol,
-        totalSupply: data?.total_supply,
-        holders: data?.holders,
-    }
-}
 // Verifies an EIP-191 personal_sign signature (what wagmi's signMessage
 // produces) over the plain-text payload and checks that the recovered signer
 // is the address the request claims to come from. Returns true only when both
@@ -425,7 +419,17 @@ const verityEthSignture = verifyEthSignature;
 
 // ✅ Working
 async function getEthTokenMetadata(network, tokenAddress) {
-    return await _getEthTokenMetadataWithRest(network, tokenAddress)
+    const token = new ethers.Contract(tokenAddress, tokenAbiForErc20, _getEthProvider(network));
+    const [name, symbol, decimals, totalSupply, holders] = await Promise.all([
+        token.name(),
+        token.symbol(),
+        token.decimals(),
+        token.totalSupply(),
+        getEthTokenHoldersCount(network, tokenAddress).catch((error) => {
+            console.error("[getEthTokenMetadata:holders]", { network, tokenAddress, error: error.message });
+        }),
+    ]);
+    return { name, symbol, decimals: decimals.toString(), totalSupply: totalSupply.toString(), holders };
 }
 
 // ✅ Working
@@ -459,38 +463,6 @@ async function getEthTotalSupply(network, tokenAddress, block = 0) {
     return totalSupply;
 }
 
-// This won't work efficiently for large block ranges, Indexer needs to be used for this
-async function getEthTokenHoldersCount(network, tokenAddress, block = 0) {
-    if (!block) block = await getEthCurrentBlockNumber(network);
-    const provider = _getEthProvider(network);
-    const contract = new ethers.Contract(tokenAddress, tokenAbiForErc20, provider);
-
-    const latestBlock = await provider.getBlockNumber();
-    const startBlock = Math.max(0, latestBlock - 999);  // Ensure we don't go below block 0
-    const holders = new Set();
-
-    console.log(`Querying blocks ${startBlock} to ${latestBlock}`);
-
-    const filter = contract.filters.Transfer();
-    const events = await contract.queryFilter(filter, startBlock, latestBlock);
-
-    for (let event of events) {
-        const { from, to } = event.args;
-        holders.add(from);
-        holders.add(to);
-    }
-
-    // Remove zero-balance holders
-    for (let holder of holders) {
-        const balance = await contract.balanceOf(holder);
-        if (balance.eq(0)) {
-            holders.delete(holder);
-        }
-    }
-
-    return holders.size;
-}
-
 async function getEthBlockTimeDifference(network) {
     const url = _getEthRestEndpoint(network)
     const etherlinkData = await fetch(`${url}/blocks?type=block`).then(x => x.json())
@@ -503,8 +475,6 @@ async function getEthBlockTimeDifference(network) {
     }
 }
 // getEthTokenMetadata("etherlink_testnet", "0x336bfd0356f6babec084f9120901c0296db1967e").then(console.log)
-
-// getEthTokenHoldersCount("etherlink_testnet","0x336bfd0356f6babec084f9120901c0296db1967e").then(console.log)
 
 // ✅ Working
 // getEthTotalSupply("sepoplia","0x336bfd0356f6babec084f9120901c0296db1967e").then((x)=>console.log("Total Suplpy",x))
